@@ -39,11 +39,31 @@ installation is implied. The target is Termux aarch64 with the standard prefix.
 
 ## Native acceptance
 
-The [candidate workflow](../.github/workflows/build-hermes-package.yml) runs
-on a native ARM64 worker. It must prove the complete offline wheel install,
-fresh package installation, reinstall, update refusal, terminal setup screen,
-and an upgrade of 0.22.2-1 with existing configuration. Running the WSL
-preflight alone cannot prove these. The packaging branch does not publish.
+[Native ARM64 run 49139839137](https://github.com/adybag14-cyber/termux-hermes/actions/runs/49139839137)
+passed for packaging commit `8cbdb1584fedb7d9097b18677b074d89fba3d154`
+on 2026-12-13. It used upstream `0d1146454c1f98757ec420f14ab480c29dc8367e`
+and the two checked v1.0.3 adapters. This tested the offline wheel install,
+fresh package installation, reinstall, APT update refusal, terminal setup
+screen and a real 0.22.2-1 upgrade with preserved configuration, environment,
+legacy lock and launcher ownership. The checks ran in pinned Termux containers,
+not on a physical handset.
+
+* [Temporary Actions ZIP](https://github.com/adybag14-cyber/termux-hermes/actions/runs/49139839137/artifacts/16687892569)
+  (scheduled expiry 2027-03-13 17:20:56 UTC): 203,297,227 bytes,
+  `acd027cadbfe6b28009db4660c7cf2eeda62f628122ca17c92d26ad0c8e581c1`.
+* Inner package `hermes-agent_1.0.3-1_aarch64.deb`: 203,253,344 bytes,
+  `d6bfc48dbe3e1f16b238ac11d2752cd58d32859ee1ad2c02cef6ccc40e66612a`.
+  This is the digest to compare with the installer and signed repository.
+* A second WSL assembly reused native build products. The two extracted
+  packages had the same 43,983 runtime entries, types, modes and symlink targets.
+  Three regular files differed in builder/tool provenance. Network-isolated
+  QEMU checks of both target Python environments passed; only the exact native
+  Actions package above is admitted for promotion.
+
+The [promotion gate](../.github/workflows/publish-hermes-package.yml) also
+requires the earlier system-Python upgrade and a recovery using a seeded
+partial HTTP download, followed by verification of the draft asset digests.
+The [live feed gate](../.github/workflows/apt-hermes-smoke.yml) is separate.
 
 ## Signed index refresh
 

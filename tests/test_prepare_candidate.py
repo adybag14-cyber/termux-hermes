@@ -145,3 +145,31 @@ env() {
     assert checked.stdout.splitlines() == [
         "deb https://packages.termux.dev/apt/termux-main stable main",
     ] * 2
+
+
+@pytest.mark.parametrize("name", ("check_bundle_upgrade.sh", "check_live_apt.sh"))
+def test_upgrade_smokes_refresh_the_signed_origin(tmp_path: Path, name: str) -> None:
+    """Exercise the fixture bootstrap only, with a stub rather than host APT."""
+    source = (Path(__file__).resolve().parents[1] / "scripts" / name).read_text()
+    start = source.index("refresh_test_index() {")
+    end = source.index("\n", source.index("refresh_test_index", source.index("dist-upgrade -y", start)))
+    recipe = source[start:end]
+    assert "APT::Update::Error-Mode=any update" in recipe
+    assert "--allow-unauthenticated" not in recipe
+    (tmp_path / "etc/apt").mkdir(parents=True)
+    stub = r"""
+set -eu
+PREFIX="$1"
+apt-get() {
+    case "$*" in
+        *" dist-upgrade "*) echo "replaced" > "$PREFIX/etc/apt/sources.list" ;;
+        *" update") cat "$PREFIX/etc/apt/sources.list" ;;
+        *) exit 2 ;;
+    esac
+}
+"""
+    checked = subprocess.run(["bash", "-c", stub + "\n" + recipe, "fixture", str(tmp_path)],
+                             check=True, text=True, capture_output=True)
+    assert checked.stdout.splitlines() == [
+        "deb https://packages.termux.dev/apt/termux-main stable main",
+    ] * 2

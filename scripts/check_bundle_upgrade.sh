@@ -9,9 +9,15 @@ if [[ "${1:-}" == --in-container ]]; then
   export DEBIAN_FRONTEND=noninteractive TERMUX_PKG_NO_MIRROR_SELECT=1
   export TMPDIR="$PREFIX/tmp"
   mkdir -p "$TMPDIR"
-  printf '%s\n' 'deb https://packages.termux.dev/apt/termux-main stable main' > "$PREFIX/etc/apt/sources.list"
-  apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update
+  # Only inside this disposable image: APT 2.8.4 replaces sources.list
+  # on dist-upgrade. Refresh the same signed origin before any installs.
+  refresh_test_index() {
+    printf '%s\n' 'deb https://packages.termux.dev/apt/termux-main stable main' > "$PREFIX/etc/apt/sources.list"
+    apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update
+  }
+  refresh_test_index
   apt-get -o Acquire::Retries=5 -o Dpkg::Options::="--force-confnew" dist-upgrade -y
+  refresh_test_index
   apt-get -o Acquire::Retries=5 install -y ripgrep
 
   python_deb=/fixtures/python_3.13.15_aarch64.deb

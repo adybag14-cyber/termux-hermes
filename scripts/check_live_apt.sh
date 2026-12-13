@@ -75,9 +75,15 @@ PY
 }
 
 # Refresh the complete rolling base before current GPG or repository setup.
-printf '%s\n' 'deb https://packages.termux.dev/apt/termux-main stable main' > "$PREFIX/etc/apt/sources.list"
-apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update
+# Only inside this disposable image: APT 2.8.4 replaces sources.list
+# on dist-upgrade. Refresh the same signed origin before any installs.
+refresh_test_index() {
+  printf '%s\n' 'deb https://packages.termux.dev/apt/termux-main stable main' > "$PREFIX/etc/apt/sources.list"
+  apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update
+}
+refresh_test_index
 apt-get -o Acquire::Retries=5 -o Dpkg::Options::="--force-confnew" dist-upgrade -y
+refresh_test_index
 setup_script="$TMPDIR/hermes-apt-setup.sh"
 curl -fsSL --retry 5 --retry-all-errors \
   https://raw.githubusercontent.com/adybag14-cyber/termux-python/main/scripts/setup_apt_repo.sh \

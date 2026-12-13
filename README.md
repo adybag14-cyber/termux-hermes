@@ -4,10 +4,11 @@ This repository packages [Hermes Agent](https://github.com/NousResearch/hermes-a
 for native **Termux aarch64**. Phones install a prepared Debian package; the C and
 Rust dependencies are built and checked on native ARM GitHub Actions runners.
 
-> **Build candidate, not a release.** This branch targets [Hermes v1.0.3](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.3).
-> The signed APT repository and recovery installer have not been changed.
-> The commands below still install the published 0.22.2-1, not the candidate.
-> This is an independent package, not the upstream canary feed.
+> **Hermes v1.0.3 for Termux aarch64.** This is an independent contributor
+> distribution, not the upstream canary feed. Check the
+> [immutable release](https://github.com/adybag14-cyber/termux-hermes/releases/tag/hermes-agent-termux-1.0.3-20261213.1)
+> for publication. The signed APT index is updated separately. Do not install
+> from a preview branch or assume a build artifact is an APT release.
 
 ## Install or recover
 
@@ -37,7 +38,7 @@ pkg upgrade hermes-agent
 Hermes remains owned by APT. `hermes update` explains that updates use
 `pkg upgrade hermes-agent` and exits with status 2.
 
-## Candidate target
+## Package and source
 
 The reviewed release inputs are in [manifest/release.json](manifest/release.json).
 
@@ -46,13 +47,14 @@ The reviewed release inputs are in [manifest/release.json](manifest/release.json
 | Hermes | [v1.0.3](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.3) |
 | Exact source | `0d1146454c1f98757ec420f14ab480c29dc8367e` |
 | Debian package | `hermes-agent_1.0.3-1_aarch64.deb` |
+| Package SHA-256 | `d6bfc48dbe3e1f16b238ac11d2752cd58d32859ee1ad2c02cef6ccc40e66612a` |
 | Architecture | aarch64 / arm64-v8a |
 | Python | Bundled Termux CPython 3.14.6 |
 | Wheel ABI and platform | `cp314`, `android_24_arm64_v8a` |
 | Feature profile | Hermes `termux`: Telegram, cron, MCP and ACP |
 | Build userspace | `termux/termux-docker@sha256:c14ffb703abf44f2d3bf7fdffdcc50df7d1454d09c705be190e0342a0b47f303` |
 
-The v1.0.3 candidate uses the upstream PM runtime and builds the Node terminal
+The v1.0.3 package uses the upstream PM runtime and builds the Node terminal
 interface. It includes Python, Node, npm, uv, FFmpeg, ripgrep, runtime shared
 libraries, the application source and its native dependency environment.
 The Python 3.13 wheelhouse from Hermes 0.20.6 is not used for this release.
@@ -187,7 +189,7 @@ must both be present. Run these operations from the packaging repository:
     python scripts/termux/build_wheels.py --locked-build-set ../resolved.txt ../build_set.txt
 
 The 1.0.3 locks yield 87 applicable requirements, including 14 source builds.
-These are preflight checks, not a built package. See [candidate evidence](docs/candidate-1.0.3.md).
+These are preflight checks. See [native acceptance and build evidence](docs/candidate-1.0.3.md).
 Use the native ARM workflow above for all wheel builds, assembly and installation
 tests. Do not substitute manylinux wheels, x86-64 output or a previous wheelhouse.
 
