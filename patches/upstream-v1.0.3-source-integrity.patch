@@ -1,0 +1,232 @@
+diff --git a/scripts/termux/build_wheels.py b/scripts/termux/build_wheels.py
+index baa0f235..5a79d9af 100644
+--- a/scripts/termux/build_wheels.py
++++ b/scripts/termux/build_wheels.py
+@@ -28,6 +28,11 @@ import tomllib
+ from pathlib import Path, PurePosixPath
+ from urllib.parse import urlsplit
+
++if __package__:
++    from .locked_sources import locked_build_set, native_requirement, wheel_requirement
++else:
++    from locked_sources import locked_build_set, native_requirement, wheel_requirement
++
+
+ def parse_args() -> argparse.Namespace:
+     p = argparse.ArgumentParser(description=__doc__)
+@@ -137,7 +142,7 @@ def build_wheels(build_set: list[str], specs: dict[str, str], wheelhouse: Path,
+                  *, python: str = sys.executable) -> None:
+     for name in build_set:
+         spec = specs.get(name, "")
+-        req = f"{name}{spec}" if spec else name
++        req = native_requirement(name, spec)
+         ver = _dist_version(name, spec)
+         if ver is not None and any(
+             wheelhouse.glob(f"{name.replace('-', '_')}-{ver}-*.whl")
+@@ -232,13 +237,11 @@ TARGET_ENV = {
+     "os_name": "posix",
+     "platform_machine": "aarch64",
+     "platform_release": "",
+-    "platform_system": "Linux",
++    "platform_system": "Android",
+     "platform_version": "",
+     "python_full_version": "3.14.6",
+     "python_version": "3.14",
+-    # 3.13+ Android CPython reports sys.platform "android" (docs: changed in
+-    # 3.13), so markers keying on `sys_platform == 'linux'` no longer admit
+-    # the termux target; `platform_system` stays "Linux" (Android kernel).
++    # CPython 3.14.6 on the shipped bionic target reports Android, not Linux.
+     "sys_platform": "android",
+ }
+
+@@ -287,18 +290,24 @@ def fetch_pure_wheels(build_set: list[str], specs: dict[str, str], wheelhouse: P
+             continue
+         if not _marker_admits(marker):
+             continue
+-        reqs.append(f"{name}{spec.strip()}" if spec.strip() else name)
++        if source:
++            raise ValueError(f"Source requirement must be built from its pinned source: {name}")
++        reqs.append(wheel_requirement(name, spec))
+     # Build-backend deps the deb-venv's app install resolves offline:
+     # the app dir install (even --no-deps) prepares metadata through
+     # build-system.requires, which needs setuptools in the find-links.
+-    reqs.append("setuptools==84.1.0")
++    reqs.append(wheel_requirement("setuptools", "==84.1.0"))
+     if not reqs:
+         return
+-    proc = subprocess.run(
+-        [sys.executable, "-m", "pip", "download", "--no-deps",
+-         "--only-binary", ":all:", "-d", str(wheelhouse), *reqs],
+-        check=False, capture_output=True, text=True, encoding="utf-8",
+-    )
++    with tempfile.TemporaryDirectory(prefix="hermes-locked-wheels-") as tmp:
++        requirements = Path(tmp) / "requirements.txt"
++        requirements.write_text("\n".join(reqs) + "\n", encoding="utf-8")
++        proc = subprocess.run(
++            [sys.executable, "-m", "pip", "download", "--no-deps",
++             "--only-binary", ":all:", "--require-hashes", "-r", str(requirements),
++             "-d", str(wheelhouse)],
++            check=False, capture_output=True, text=True, encoding="utf-8",
++        )
+     if proc.returncode != 0:
+         print("PURE-WHEEL FETCH FAILED")
+         print("stdout:", proc.stdout[-1500:])
+@@ -334,7 +343,7 @@ def import_native_modules(build_set: list[str]) -> None:
+     import importlib
+
+     modules = {
+-        "ruamel-yaml-clib": "_ruamel_yaml", "cffi": "_cffi_backend",
++        "rpds-py": "rpds.rpds", "ruamel-yaml-clib": "_ruamel_yaml", "cffi": "_cffi_backend",
+         "pillow": "PIL._imaging", "pyyaml": "yaml._yaml", "firecrawl-anydoc": "anydoc",
+         # import pillow_heif alone never fails on a dead link: its
+         # __init__ swallows the _pillow_heif ImportError into a
+@@ -381,6 +390,14 @@ def wheelhouse_gates(resolved: Path, wheelhouse: Path, build_set: list[str], loc
+
+
+ def main() -> int:
++    if sys.argv[1:2] == ["--locked-build-set"]:
++        entries = load_entries(Path(sys.argv[2]))
++        if skipped := BUILD_MISSES.intersection(entries):
++            raise ValueError(f"Cannot ship a partial Termux profile: {sorted(skipped)}")
++        native = locked_build_set(entries)
++        Path(sys.argv[3]).write_text("".join(f"{name}\n" for name in native), encoding="utf-8")
++        print(f"Locked Android profile: {len(entries)} applicable, {len(native)} source builds")
++        return 0
+     if sys.argv[1:2] == ["--normalize"]:
+         normalize_reqs(*(Path(value) for value in sys.argv[2:]))
+         return 0
+diff --git a/scripts/termux/locked_sources.py b/scripts/termux/locked_sources.py
+new file mode 100644
+index 00000000..68b9f629
+--- /dev/null
++++ b/scripts/termux/locked_sources.py
+@@ -0,0 +1,117 @@
++"""Resolve build inputs from the committed locks; never use an unhashed registry fallback."""
++from __future__ import annotations
++
++from functools import lru_cache
++import re
++import tomllib
++from pathlib import Path
++from urllib.parse import urlsplit
++
++
++def _name(name: str) -> str:
++    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", name):
++        raise ValueError(f"Invalid package name: {name!r}")
++    return re.sub(r"[-_.]+", "-", name).lower()
++
++
++@lru_cache(maxsize=2)
++def _read_packages(path: Path, mtime_ns: int, size: int) -> list[dict]:
++    # Requirements are resolved against two immutable locks, not a live index.
++    return tomllib.loads(path.read_text(encoding="utf-8-sig"))["package"]
++
++
++def _package(name: str, spec: str, lock_paths: tuple[Path, ...] | None) -> dict:
++    spec = spec.strip()
++    if not re.fullmatch(r"==[A-Za-z0-9][A-Za-z0-9.!+_-]*", spec):
++        raise ValueError(f"Registry input needs an exact version: {name}{spec}")
++    root = Path(__file__).resolve().parents[2]
++    paths = lock_paths if lock_paths is not None else (root / "uv.lock", root / "pm/uv.lock")
++    for path in paths:
++        stat = path.stat()
++        packages = _read_packages(path, stat.st_mtime_ns, stat.st_size)
++        matches = [
++            row for row in packages
++            if _name(row["name"]) == name and row["version"] == spec[2:]
++        ]
++        if not matches:
++            continue
++        if len(matches) != 1 or not matches[0].get("source", {}).get("registry"):
++            raise ValueError(f"Expected one locked registry source for {name}{spec}: {path}")
++        return matches[0]
++    raise ValueError(f"No locked registry source for {name}{spec}")
++
++
++def _artifact(artifact: dict, name: str) -> tuple[str, str]:
++    url = artifact.get("url", "")
++    digest = artifact.get("hash", "")
++    parsed = urlsplit(url)
++    if parsed.scheme != "https" or not parsed.netloc or parsed.fragment:
++        raise ValueError(f"Missing or invalid locked artifact URL for {name}")
++    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
++        raise ValueError(f"Missing or invalid locked SHA-256 for {name}")
++    return url, digest
++
++
++def native_requirement(
++    name: str, spec: str, *, lock_paths: tuple[Path, ...] | None = None,
++) -> str:
++    """Use the exact hashed sdist, or preserve a Git source already checked by normalize_reqs."""
++    name = _name(name)
++    spec = spec.strip()
++    if spec.startswith("@"):
++        source = spec[1:].strip()
++        repository, separator, commit = source.rpartition("@")
++        if (
++            not repository.startswith("git+")
++            or not separator
++            or not re.fullmatch(r"[a-f0-9]{40}", commit)
++            or any(c.isspace() for c in source)
++        ):
++            raise ValueError(f"Source requirement needs an exact Git commit: {name}")
++        return f"{name} @ {source}"
++    row = _package(name, spec, lock_paths)
++    url, digest = _artifact(row.get("sdist", {}), name)
++    return f"{name} @ {url}#sha256={digest.removeprefix('sha256:')}"
++
++
++def wheel_requirement(
++    name: str, spec: str, *, lock_paths: tuple[Path, ...] | None = None,
++) -> str:
++    """Allow pip to select a compatible wheel only from the locked artifact hashes."""
++    name = _name(name)
++    row = _package(name, spec, lock_paths)
++    wheels = row.get("wheels", [])
++    if not wheels:
++        raise ValueError(f"No locked wheel artifacts for {name}{spec}")
++    hashes = sorted({_artifact(wheel, name)[1] for wheel in wheels})
++    return f"{name}=={row['version']} " + " ".join(f"--hash={digest}" for digest in hashes)
++
++
++def locked_build_set(
++    specs: dict[str, str], *, lock_paths: tuple[Path, ...] | None = None,
++) -> list[str]:
++    """Only admit pure wheels suitable for the pinned Android CPython.
++
++    Do not depend on PyPI's changing JSON responses. A timeout formerly switched
++    a pure package to a source build or made a newly uploaded wheel eligible.
++    The offline gate installs exactly the versions evaluated for this device.
++    """
++    if not specs:
++        raise ValueError("No marker-admitted Termux requirements")
++    native = []
++    for name, spec in sorted(specs.items()):
++        if not spec.strip().startswith("@"):
++            row = _package(_name(name), spec, lock_paths)
++            portable = False
++            for wheel in row.get("wheels", []):
++                filename = urlsplit(_artifact(wheel, name)[0]).path.rsplit("/", 1)[-1]
++                tags = filename.rsplit("-", 3)
++                if (len(tags) == 4 and tags[2:] == ["none", "any.whl"]
++                        and set(tags[1].split(".")) & {"py3", "py314", "cp314"}):
++                    portable = True
++            if portable:
++                continue
++        # Fail on absent sdists and floating VCS refs before starting the builder.
++        native_requirement(name, spec, lock_paths=lock_paths)
++        native.append(name)
++    return native
+diff --git a/scripts/termux/wheelhouse_cache.py b/scripts/termux/wheelhouse_cache.py
+index bb2ba0c7..dc196775 100644
+--- a/scripts/termux/wheelhouse_cache.py
++++ b/scripts/termux/wheelhouse_cache.py
+@@ -13,6 +13,7 @@ def build_identity(repo: Path, builder: str, platform_tag: str, python_abi: str)
+         "uv.lock", "pyproject.toml", "pm/lock.json", "pm/termux_runtime_libs.json",
+         "scripts/termux/build_config.sh",
+         "scripts/termux/termux_build.sh", "scripts/termux/build_wheels.py",
++        "scripts/termux/locked_sources.py",
+         "scripts/termux/retag_wheel.py", "scripts/termux/python_linkage.py",
+         "scripts/termux/wheelhouse_cache.py", "scripts/termux/build_environment.py",
+         "pm/environment.py", "pm/build_operations.py", "pm/operations.py",

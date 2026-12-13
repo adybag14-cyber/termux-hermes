@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / "patches" / "upstream-v0.22.2-source-integrity.patch"
+PATCH = ROOT / "patches" / "upstream-v1.0.3-source-integrity.patch"
 SDIST_HASH = "a" * 64
 WHEEL_HASH = "b" * 64
 SDIST_URL = "https://files.pythonhosted.org/packages/example_pkg-1.0.tar.gz"
@@ -143,18 +143,18 @@ def test_pm_fallback_and_primary_lock_precedence(sources, tmp_path):
 
 
 def test_setuptools_is_exact_and_hashed(sources, tmp_path):
-    row = package("setuptools", "83.0.0")
+    row = package("setuptools", "84.1.0")
     row["wheels"][0] = {
-        "url": "https://files.pythonhosted.org/packages/5d/40/"
-        "e1e72872c6354b306daef1703549e8e83b4d43cfea356311bf722a043752/"
-        "setuptools-83.0.0-py3-none-any.whl",
-        "hash": "sha256:29b23c360f22f414dc7336bb39178cc7bcbf6021ed2733cde173f09dba19abb3",
+        "url": "https://files.pythonhosted.org/packages/18/02/"
+        "b4bbb90f8f29e334898ff45c6d9b1fffaa6f378017052b3023a06262b5f7/"
+        "setuptools-84.1.0-py3-none-any.whl",
+        "hash": "sha256:5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9",
     }
     primary = write_lock(tmp_path / "uv.lock", [row])
     pm = write_lock(tmp_path / "pm/uv.lock", [])
-    assert sources.wheel_requirement("setuptools", "==83.0.0", lock_paths=(primary, pm)) == (
-        "setuptools==83.0.0 "
-        "--hash=sha256:29b23c360f22f414dc7336bb39178cc7bcbf6021ed2733cde173f09dba19abb3"
+    assert sources.wheel_requirement("setuptools", "==84.1.0", lock_paths=(primary, pm)) == (
+        "setuptools==84.1.0 "
+        "--hash=sha256:5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9"
     )
 
 
@@ -222,3 +222,32 @@ def test_pip_accepts_locked_wheel_and_rejects_changed_bytes(sources, tmp_path):
     bad = download(tmp_path / "bad")
     assert bad.returncode != 0
     assert "HASHES" in (bad.stdout + bad.stderr).upper()
+
+
+@pytest.mark.parametrize(("tag", "native"), [
+    ("py3-none-any", False), ("py2.py3-none-any", False),
+    ("cp314-none-any", False), ("py312-none-any", True),
+    ("cp314-abi3-manylinux_2_17_aarch64", True),
+    ("cp314-cp314-macosx_11_0_arm64", True),
+])
+def test_android_plan_uses_locked_target_tags(sources, tmp_path, tag, native):
+    row = package()
+    row["wheels"][0]["url"] = WHEEL_URL.replace("py3-none-any", tag)
+    lock = write_lock(tmp_path / "uv.lock", [row])
+    assert sources.locked_build_set({"example-pkg": "==1.0"}, lock_paths=(lock,)) == (
+        ["example-pkg"] if native else []
+    )
+
+
+def test_invalid_registry_and_moving_source_fail_before_compilation(sources, tmp_path):
+    lock = write_lock(tmp_path / "uv.lock", [package()])
+    with pytest.raises(ValueError, match="No locked registry source"):
+        sources.locked_build_set({"example-pkg": "==2.0"}, lock_paths=(lock,))
+    with pytest.raises(ValueError, match="Git commit"):
+        sources.locked_build_set({"psutil": " @ git+https://github.com/giampaolo/psutil.git@main"})
+    with pytest.raises(ValueError, match="No marker-admitted"):
+        sources.locked_build_set({})
+    assert sources.locked_build_set({
+        "psutil": " @ git+https://github.com/giampaolo/psutil.git@" + "a" * 40,
+        "example-pkg": "==1.0",
+    }, lock_paths=(lock,)) == ["psutil"]

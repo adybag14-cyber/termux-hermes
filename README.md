@@ -4,6 +4,11 @@ This repository packages [Hermes Agent](https://github.com/NousResearch/hermes-a
 for native **Termux aarch64**. Phones install a prepared Debian package; the C and
 Rust dependencies are built and checked on native ARM GitHub Actions runners.
 
+> **Build candidate, not a release.** This branch targets [Hermes v1.0.3](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.3).
+> The signed APT repository and recovery installer have not been changed.
+> The commands below still install the published 0.22.2-1, not the candidate.
+> This is an independent package, not the upstream canary feed.
+
 ## Install or recover
 
 Run this in Termux:
@@ -32,22 +37,22 @@ pkg upgrade hermes-agent
 Hermes remains owned by APT. `hermes update` explains that updates use
 `pkg upgrade hermes-agent` and exits with status 2.
 
-## Release target
+## Candidate target
 
 The reviewed release inputs are in [manifest/release.json](manifest/release.json).
 
 | Item | Target |
 | --- | --- |
-| Hermes | [v0.22.2](https://github.com/NousResearch/hermes-agent/releases/tag/v0.22.2) |
-| Exact source | `d923a5eb487a17c0a68801bba9ef0f56c81040a8` |
-| Debian package | `hermes-agent_0.22.2-1_aarch64.deb` |
+| Hermes | [v1.0.3](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.3) |
+| Exact source | `0d1146454c1f98757ec420f14ab480c29dc8367e` |
+| Debian package | `hermes-agent_1.0.3-1_aarch64.deb` |
 | Architecture | aarch64 / arm64-v8a |
 | Python | Bundled Termux CPython 3.14.6 |
 | Wheel ABI and platform | `cp314`, `android_24_arm64_v8a` |
 | Feature profile | Hermes `termux`: Telegram, cron, MCP and ACP |
 | Build userspace | `termux/termux-docker@sha256:c14ffb703abf44f2d3bf7fdffdcc50df7d1454d09c705be190e0342a0b47f303` |
 
-The v0.22.2 package uses the upstream PM runtime and builds the Node terminal
+The v1.0.3 candidate uses the upstream PM runtime and builds the Node terminal
 interface. It includes Python, Node, npm, uv, FFmpeg, ripgrep, runtime shared
 libraries, the application source and its native dependency environment.
 The Python 3.13 wheelhouse from Hermes 0.20.6 is not used for this release.
@@ -99,10 +104,15 @@ the rolling build container before installing current build tools.
 The workflow:
 
 1. Confirms that the stable upstream tag resolves to the exact recorded commit.
+   Rejects checkout drift, changed dependency locks and incomplete patch sets
+   before applying any adaptation.
 2. Provisions the locked host toolchain through upstream PM.
 3. Stages digest-verified bionic tools and runtime libraries. Upstream's public,
    content-addressed mirror supplies archived inputs removed from Termux's rolling pool.
 4. Exports the frozen upstream dependency graph for the Termux profile.
+   Selects Android source builds from the locked wheel tags, not a live PyPI
+   availability probe. SDists use SHA-256 or the exact admitted Git commit.
+   Portable wheels and the setuptools 84.1.0 build dependency are hash-checked.
 5. Builds native wheels with the bundled target Python inside the pinned aarch64
    Termux userspace, then performs a complete offline dependency installation and
    native import checks.
@@ -110,8 +120,10 @@ The workflow:
 7. Installs the actual package into a fresh pinned container with networking
    disabled and checks CLI, ACP, native extensions, PM integrity, Node/npm,
    ripgrep, FFmpeg and the terminal UI's setup screen.
-8. Upgrades a real installation of the previous package with existing Python
-   3.13 and user configuration, then checks preserved state and launcher ownership.
+8. Checks the immutable 0.22.2-1 package digest and upgrades it in another
+   offline, unprivileged container. Checks existing user state, launcher ownership,
+   all four profile extras and the APT update contract. The older 3.13 migration
+   remains a separate test in scripts/check_bundle_upgrade.sh.
 9. Records the package and dependency provenance and uploads the
    `hermes-agent-termux-aarch64` candidate artifact.
 
@@ -160,9 +172,29 @@ The separate [live APT smoke](.github/workflows/apt-hermes-smoke.yml) verifies
 installation through the signed public repository and interrupted-download
 recovery. Release build validation and live APT validation are separate gates.
 
+## WSL and native validation
+
+On x86-64 WSL, use a disposable Linux checkout and an isolated Python 3.14
+environment with pytest, pip and packaging. The locked source tag and checkout
+must both be present. Run these operations from the packaging repository:
+
+    python -m pytest -q
+    git clone --depth 1 --branch v1.0.3 https://github.com/NousResearch/hermes-agent.git hermes-source
+    python scripts/prepare_candidate.py --apply-to hermes-source
+    cd hermes-source
+    python -m pm.build_env --source . --extra termux --export-requirements ../requirements.txt
+    python scripts/termux/build_wheels.py --normalize ../requirements.txt uv.lock ../resolved.txt
+    python scripts/termux/build_wheels.py --locked-build-set ../resolved.txt ../build_set.txt
+
+The 1.0.3 locks yield 87 applicable requirements, including 14 source builds.
+These are preflight checks, not a built package. See [candidate evidence](docs/candidate-1.0.3.md).
+Use the native ARM workflow above for all wheel builds, assembly and installation
+tests. Do not substitute manylinux wheels, x86-64 output or a previous wheelhouse.
+
 ## Updating the target
 
 Update the exact stable tag and commit together in `manifest/release.json`.
+Refresh the five SHA-256 lock pins from the admitted commit.
 Review upstream runtime, Python ABI, PM and native dependency changes before
 building. Refresh and review the build patches against that source. Do not infer
 the release version from the upstream development value in `pyproject.toml`;
@@ -179,7 +211,7 @@ permanent fixtures; historical packages should use immutable GitHub URLs.
 The [Hermes 0.20.6 / CPython 3.13 build documentation](docs/legacy-cp313.md),
 `manifest/wheels.json`, and existing `audit/` files describe the earlier
 release line. The legacy wheelhouse workflow and scripts remain available to
-reproduce that line. They are not evidence for v0.22.2.
+reproduce that line. They are not evidence for v1.0.3.
 
 The new release's native container validation does not by itself certify a
 particular physical phone. Device-specific evidence, when collected, must name

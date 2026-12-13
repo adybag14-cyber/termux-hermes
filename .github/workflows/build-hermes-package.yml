@@ -7,35 +7,21 @@ permissions:
   contents: read
 
 concurrency:
-  group: termux-hermes-agent-package
+  group: termux-hermes-agent-package-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout Termux packaging repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: Read the reviewed release pins
-        run: |
-          python3 - <<'PY'
-          import json, os, re
-          from pathlib import Path
-          data = json.loads(Path("manifest/release.json").read_text())
-          assert re.fullmatch(r"[a-f0-9]{40}", data["source_commit"])
-          assert re.fullmatch(r"v\d+\.\d+\.\d+", data["source_tag"])
-          assert data["package_version"] == data["source_tag"][1:] + "-1"
-          assert data["feature_profile"] == "termux"
-          assert re.fullmatch(r"termux/termux-docker@sha256:[a-f0-9]{64}", data["termux_image"])
-          with open(os.environ["GITHUB_ENV"], "a") as stream:
-              for name, key in (("HERMES_COMMIT", "source_commit"), ("HERMES_TAG", "source_tag"),
-                                ("PACKAGE_VERSION", "package_version"), ("TERMUX_IMAGE", "termux_image")):
-                  stream.write(f"{name}={data[key]}\n")
-          PY
+        run: python3 scripts/prepare_candidate.py --github-env "$GITHUB_ENV"
 
       - name: Checkout exact upstream release source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -47,6 +33,8 @@ jobs:
           persist-credentials: false
 
       - name: Verify immutable source and apply reviewed build adaptations
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
           test "$(git -C hermes-source rev-parse HEAD)" = "$HERMES_COMMIT"
@@ -54,11 +42,7 @@ jobs:
           test "$(git -C hermes-source rev-parse "$HERMES_TAG^{commit}")" = "$HERMES_COMMIT"
           gh release view "$HERMES_TAG" --repo NousResearch/hermes-agent --json tagName,isDraft,isPrerelease \
             --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName' | grep -Fx "$HERMES_TAG"
-          for patch in "$GITHUB_WORKSPACE"/patches/upstream-v0.22.2-*.patch; do
-            git -C hermes-source apply --check "$patch"
-            git -C hermes-source apply "$patch"
-          done
-          test "$(python3 -c 'import json; print(json.load(open("hermes-source/pm/lock.json"))["packages"]["termux-docker"]["version"])')" = "${TERMUX_IMAGE#*@}"
+          python3 scripts/prepare_candidate.py --apply-to hermes-source
           case "$(uname -m)" in aarch64|arm64) ;; *) exit 1 ;; esac
           docker pull "$TERMUX_IMAGE"
           test "$(docker image inspect --format '{{.Architecture}}' "$TERMUX_IMAGE")" = arm64
@@ -146,9 +130,9 @@ jobs:
             --tag "$HERMES_TAG" --release-commit "$HERMES_COMMIT" \
             --payload termux-build/payload --out termux-build/deb
 
-      - name: Validate upgrade from the currently released package
+      - name: Test the immutable 0.22.2-1 upgrade with networking disabled
         run: |
-          bash scripts/check_bundle_upgrade.sh \
+          bash scripts/check_current_upgrade.sh \
             "$GITHUB_WORKSPACE/hermes-source/termux-build/deb/hermes-agent_${PACKAGE_VERSION}_aarch64.deb" \
             "$PACKAGE_VERSION"
 
@@ -157,7 +141,8 @@ jobs:
           set -Eeuo pipefail
           OUT="$GITHUB_WORKSPACE/hermes-source/termux-build/deb"
           patch_args=()
-          for patch in patches/upstream-v0.22.2-*.patch; do patch_args+=(--build-patch "$patch"); done
+          python3 scripts/prepare_candidate.py --list-patches > "$RUNNER_TEMP/hermes-patches.txt"
+          while IFS= read -r patch; do patch_args+=(--build-patch "$patch"); done < "$RUNNER_TEMP/hermes-patches.txt"
           python3 scripts/bundle_metadata.py \
             --deb "$OUT/hermes-agent_${PACKAGE_VERSION}_aarch64.deb" \
             --payload hermes-source/termux-build/payload \
