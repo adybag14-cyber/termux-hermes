@@ -44,3 +44,21 @@ on a native ARM64 worker. It must prove the complete offline wheel install,
 fresh package installation, reinstall, update refusal, terminal setup screen,
 and an upgrade of 0.22.2-1 with existing configuration. Running the WSL
 preflight alone cannot prove these. The packaging branch does not publish.
+
+## Signed index refresh
+
+[The initial native run](https://github.com/adybag14-cyber/termux-hermes/actions/runs/49139202363)
+staged the runtime successfully. In the disposable ARM image, the rolling
+upgrade then installed APT 2.8.4. Its packaged sources.list selected
+packages-cf.termux.dev instead of the host indexed before the upgrade;
+consequently the toolchain was unavailable. The builder now reapplies the
+official source and refreshes its signed index after the upgrade as well.
+
+The Termux stable InRelease dated 13 December 2026 15:31:54 UTC verified
+against the pinned image keyring (CC72CF8BA7DBFA0182877D045A897D96E57CF20C).
+Its aarch64 Packages SHA-256 was
+6be708179626b9d57da9df5db386b72e2726dc1494ba9c7e7b628ae60c9eedf5.
+All 33 requested packages were present. The signed index selected APT
+2.8.4, clang 21.1.8-3, rust 1.100.1, cmake 4.5.1 and libc++ 30. Inspecting
+APT's verified archive (1aab993d4ed74e4dda5e152ca2db99b3818a4298f763003d9999117eafb78815)
+confirmed the source change. These are observations, not pins for a rolling mirror.

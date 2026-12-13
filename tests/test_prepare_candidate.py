@@ -105,3 +105,43 @@ def test_missing_extra_patch_or_changed_lock_is_rejected(tmp_path):
     patch.unlink()
     with pytest.raises(ValueError, match="patch set"):
         prep.adapters(root)
+
+
+def test_dist_upgrade_cannot_switch_build_index_to_an_unindexed_mirror(tmp_path):
+    """Replay the APT 2.8.4 --force-confnew incident, using no APT installation."""
+    import os
+
+    if not shutil.which("bash"):
+        pytest.skip("Bash is required for the container recipe")
+    patch = prep.adapters()[1].read_text()
+    added = "\n".join(line[1:] for line in patch.splitlines()
+                      if line.startswith("+") and not line.startswith("+++"))
+    recipe = added[added.index("refresh_build_index() {"):].split("install -y libc++", 1)[0]
+    recipe = recipe[:recipe.index("\n", recipe.index('refresh_build_index || fail "post-upgrade'))]
+    assert recipe.count("refresh_build_index || fail") == 2
+    assert recipe.index('initial signed') < recipe.index('dist-upgrade') < recipe.index('post-upgrade')
+    assert "APT::Update::Error-Mode=any" in recipe and "--allow-unauthenticated" not in recipe
+    prefix = tmp_path / "prefix"
+    (prefix / "etc/apt/sources.list.d").mkdir(parents=True)
+    # Handle the whole transaction in Bash functions. Never invoke system APT.
+    stub = r"""
+set -eu
+fail() { echo "$1" >&2; exit 1; }
+env() {
+    test "$1 $2 $3" = '-u LD_LIBRARY_PATH apt-get'
+    case "$*" in
+        *" dist-upgrade "*)
+            echo 'deb https://packages-cf.termux.dev/apt/termux-main/ stable main' > "$PREFIX/etc/apt/sources.list"
+            ;;
+        *" update")
+            cat "$PREFIX/etc/apt/sources.list"
+            ;;
+        *) exit 2 ;;
+    esac
+}
+"""
+    checked = subprocess.run(["bash", "-c", stub + "\n" + recipe], capture_output=True,
+                             text=True, env={**os.environ, "PREFIX": str(prefix)}, check=True)
+    assert checked.stdout.splitlines() == [
+        "deb https://packages.termux.dev/apt/termux-main stable main",
+    ] * 2
